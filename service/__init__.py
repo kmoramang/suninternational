@@ -1,0 +1,1 @@
+"""Moramang customer preferences service."""

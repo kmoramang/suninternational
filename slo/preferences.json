@@ -1,0 +1,38 @@
+{
+  "service": "moramang",
+  "slo_name": "customer_preferences",
+  "target": 0.998,
+  "error_budget_period_days": 28,
+  "latency_threshold_seconds": 0.4,
+  "metric_prefix": "moramang",
+  "burn_rate_alerts": [
+    {
+      "name": "MoramangPreferencesFastBurn",
+      "short_window": "5m",
+      "long_window": "1h",
+      "burn_rate": 14.4,
+      "severity": "page",
+      "for": "2m",
+      "summary": "Customer preferences are rapidly consuming the error budget"
+    },
+    {
+      "name": "MoramangPreferencesMediumBurn",
+      "short_window": "30m",
+      "long_window": "6h",
+      "burn_rate": 6,
+      "severity": "ticket",
+      "for": "5m",
+      "summary": "Customer preferences are consuming the error budget"
+    },
+    {
+      "name": "MoramangPreferencesSlowBurn",
+      "short_window": "6h",
+      "long_window": "3d",
+      "burn_rate": 1,
+      "severity": "ticket",
+      "for": "15m",
+      "summary": "Customer preferences are persistently consuming the error budget"
+    }
+  ],
+  "description": "Successful GET/PUT customer preference requests completed within 400ms, measured over a rolling 28-day window."
+}
