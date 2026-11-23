@@ -58,7 +58,7 @@ The compute/storage anchors are public retail list prices: App Service P1v4 Linu
 - Local traces and Prometheus data are ephemeral/short-retention, and local compose does not prove a 28-day SLO or production scale.
 - No live alert notification receiver or incident paging integration is configured; `Prometheus /alerts` displays local rules when the Compose stack is running. The fault exercise has not been run against live containers in this environment.
 - No real consent registry contract, production latency baseline, or approval to change consent behavior.
-- Docker/Compose and system Python are not installed in the authoring environment. Python 3.12 was bootstrapped with `uv` for tests, lint, and SLO generation; the Docker Compose app, live database persistence, and alert exercise could not be run here.
+- System Python is not installed; Python 3.12 was provided temporarily with `uv`. The local Compose stack was started and the API/database/telemetry checks were exercised. A bounded 25 req/s, 30-second dependency-fault smoke completed with 750 failed PUTs and successful GET probes; fast- and medium-burn alerts were observed during the earlier sustained fault. The 400 req/s all-write fault attempt exceeded this host's sustainable throughput and was stopped. The complete 25/400 req/s, 15-minute traffic profile and production-scale capacity remain unverified.
 
 ## One more sprint
 

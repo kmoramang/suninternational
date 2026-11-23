@@ -26,7 +26,7 @@ async def main() -> int:
     )
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--consent-admin-url", default="http://127.0.0.1:8081")
-    parser.add_argument("--rate", type=int, default=400)
+    parser.add_argument("--rate", type=int, default=25)
     parser.add_argument("--duration-seconds", type=int, default=300)
     parser.add_argument("--delay-seconds", type=float, default=1.0)
     args = parser.parse_args()
