@@ -1,0 +1,248 @@
+parameters:
+  - name: selfHostedPool
+    type: string
+    default: SelfHostedLinuxDocker
+  - name: enableAzureRelease
+    displayName: Enable Azure release (requires configured service connections)
+    type: boolean
+    default: false
+
+trigger:
+  branches:
+    include:
+      - main
+
+# Configure this pool with a trusted Linux agent that has Python 3.12, Docker,
+# Docker Compose v2, and outbound access to package and container registries.
+pool:
+  name: ${{ parameters.selfHostedPool }}
+  demands:
+    - Agent.OS -equals Linux
+
+variables:
+  # Define these pipeline variables before enabling the Azure release stages.
+  - name: acrLoginServer
+    value: ''
+  - name: imageRepository
+    value: moramang-api
+  - name: devAppServiceName
+    value: ''
+  - name: stagingAppServiceName
+    value: ''
+  - name: productionAppServiceName
+    value: ''
+  - name: devAppServiceUrl
+    value: ''
+  - name: stagingAppServiceUrl
+    value: ''
+  - name: productionAppServiceUrl
+    value: ''
+
+stages:
+  - stage: CI
+    displayName: Validate and package
+    jobs:
+      - job: CodeQuality
+        displayName: Lint, test, and verify SLO rules
+        steps:
+          - checkout: self
+          - bash: |
+              set -euo pipefail
+              python3.12 -m pip install -r requirements.txt
+              python3.12 -m ruff check service scripts tests
+              python3.12 -m pytest
+              python3.12 scripts/generate_slo.py --check
+            displayName: Run Python checks
+
+      - job: DependencyAudit
+        displayName: Audit Python dependencies
+        steps:
+          - checkout: self
+          - bash: |
+              set -euo pipefail
+              python3.12 -m pip install -r requirements.txt pip-audit
+              python3.12 -m pip_audit -r requirements.txt
+            displayName: Run pip-audit
+
+      - job: ComposeSmoke
+        displayName: Run disposable Compose smoke test
+        steps:
+          - checkout: self
+          - bash: |
+              set -euo pipefail
+              cleanup() {
+                result=$?
+                if [ "$result" -ne 0 ]; then
+                  docker compose logs || true
+                fi
+                docker compose down -v || result=$?
+                exit "$result"
+              }
+              trap cleanup EXIT
+
+              export COMPOSE_PROJECT_NAME="moramang-${BUILD_BUILDID}"
+              docker compose up --build -d
+              for attempt in $(seq 1 60); do
+                if curl --fail --silent http://127.0.0.1:8000/readyz >/dev/null; then
+                  break
+                fi
+                sleep 2
+              done
+              curl --fail --silent --show-error http://127.0.0.1:8000/readyz >/dev/null
+
+              payload='{"email":true,"sms":false,"push":true,"marketing_consent":true,"language":"en-ZA"}'
+              curl --fail --silent --show-error \
+                -X PUT http://127.0.0.1:8000/customers/ci-smoke/preferences \
+                -H 'Content-Type: application/json' \
+                --data "$payload"
+              curl --fail --silent --show-error \
+                http://127.0.0.1:8000/customers/ci-smoke/preferences \
+                | python3.12 -c 'import json,sys; p=json.load(sys.stdin)["preferences"]; assert p["marketing_consent"] is True and p["language"] == "en-ZA"'
+              curl --fail --silent --show-error http://127.0.0.1:8000/metrics \
+                | python3.12 -c 'import sys; assert "moramang_http_requests_total" in sys.stdin.read()'
+            displayName: Start, exercise, and tear down local stack
+
+      - job: PolicyGate
+        displayName: Require checks to pass
+        dependsOn:
+          - CodeQuality
+          - DependencyAudit
+          - ComposeSmoke
+        condition: always()
+        steps:
+          - bash: |
+              set -euo pipefail
+              if [ "$CODE_QUALITY_RESULT" != "Succeeded" ] \
+                || [ "$DEPENDENCY_AUDIT_RESULT" != "Succeeded" ] \
+                || [ "$COMPOSE_SMOKE_RESULT" != "Succeeded" ]; then
+                echo "Policy gate failed: all validation and audit jobs must pass."
+                exit 1
+              fi
+              echo "Policy gate passed."
+            displayName: Enforce CI policy
+            env:
+              CODE_QUALITY_RESULT: $[ dependencies.CodeQuality.result ]
+              DEPENDENCY_AUDIT_RESULT: $[ dependencies.DependencyAudit.result ]
+              COMPOSE_SMOKE_RESULT: $[ dependencies.ComposeSmoke.result ]
+
+      - job: PackageImage
+        displayName: Build versioned API image artifact
+        dependsOn: PolicyGate
+        steps:
+          - checkout: self
+          - bash: |
+              set -euo pipefail
+              image="moramang-api:$(Build.BuildId)"
+              docker build --pull --tag "$image" .
+              docker save --output "$(Build.ArtifactStagingDirectory)/moramang-api.tar" "$image"
+            displayName: Build and export API container
+          - publish: $(Build.ArtifactStagingDirectory)
+            artifact: moramang-api-image
+            displayName: Publish image artifact
+
+  - stage: Release_Dev
+    displayName: Push image and deploy to development
+    dependsOn: CI
+    condition: and(succeeded(), eq(${{ parameters.enableAzureRelease }}, true), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployDev
+        displayName: Deploy versioned image to development
+        environment: moramang-dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: moramang-api-image
+                - bash: |
+                    set -euo pipefail
+                    docker load --input "$(Pipeline.Workspace)/moramang-api-image/moramang-api.tar"
+                  displayName: Load tested image artifact
+                - task: Docker@2
+                  displayName: Authenticate to Azure Container Registry
+                  inputs:
+                    command: login
+                    containerRegistry: REPLACE_WITH_ACR_SERVICE_CONNECTION
+                - bash: |
+                    set -euo pipefail
+                    image="$(acrLoginServer)/$(imageRepository):$(Build.BuildId)"
+                    docker tag "moramang-api:$(Build.BuildId)" "$image"
+                    docker push "$image"
+                  displayName: Push unique build-ID tag to ACR
+                - task: AzureWebAppContainer@1
+                  displayName: Deploy to development App Service
+                  inputs:
+                    azureSubscription: REPLACE_WITH_AZURE_ARM_SERVICE_CONNECTION
+                    appName: $(devAppServiceName)
+                    containers: $(acrLoginServer)/$(imageRepository):$(Build.BuildId)
+                - bash: |
+                    set -euo pipefail
+                    for attempt in $(seq 1 30); do
+                      if curl --fail --silent "$(devAppServiceUrl)/readyz" >/dev/null; then
+                        exit 0
+                      fi
+                      sleep 10
+                    done
+                    echo "Development deployment did not become ready."
+                    exit 1
+                  displayName: Verify development readiness
+
+  - stage: Release_Staging
+    displayName: Promote image to staging
+    dependsOn: Release_Dev
+    condition: and(succeeded(), eq(${{ parameters.enableAzureRelease }}, true), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployStaging
+        displayName: Deploy same image to staging
+        environment: moramang-staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureWebAppContainer@1
+                  displayName: Deploy to staging App Service
+                  inputs:
+                    azureSubscription: REPLACE_WITH_AZURE_ARM_SERVICE_CONNECTION
+                    appName: $(stagingAppServiceName)
+                    containers: $(acrLoginServer)/$(imageRepository):$(Build.BuildId)
+                - bash: |
+                    set -euo pipefail
+                    for attempt in $(seq 1 30); do
+                      if curl --fail --silent "$(stagingAppServiceUrl)/readyz" >/dev/null; then
+                        exit 0
+                      fi
+                      sleep 10
+                    done
+                    echo "Staging deployment did not become ready."
+                    exit 1
+                  displayName: Verify staging readiness
+
+  - stage: Release_Production
+    displayName: Promote image to production
+    dependsOn: Release_Staging
+    condition: and(succeeded(), eq(${{ parameters.enableAzureRelease }}, true), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployProduction
+        displayName: Deploy same image to production
+        environment: moramang-production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureWebAppContainer@1
+                  displayName: Deploy to production App Service
+                  inputs:
+                    azureSubscription: REPLACE_WITH_AZURE_ARM_SERVICE_CONNECTION
+                    appName: $(productionAppServiceName)
+                    containers: $(acrLoginServer)/$(imageRepository):$(Build.BuildId)
+                - bash: |
+                    set -euo pipefail
+                    for attempt in $(seq 1 30); do
+                      if curl --fail --silent "$(productionAppServiceUrl)/readyz" >/dev/null; then
+                        exit 0
+                      fi
+                      sleep 10
+                    done
+                    echo "Production deployment did not become ready."
+                    exit 1
+                  displayName: Verify production readiness
