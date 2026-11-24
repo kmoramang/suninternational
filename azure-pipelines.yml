@@ -13,7 +13,9 @@ trigger:
       - main
 
 # Configure this pool with a trusted Linux agent that has Python 3.12, Docker,
-# Docker Compose v2, and outbound access to package and container registries.
+# Docker Compose v2, Terraform 1.6+, and outbound access to package and
+# container registries. Private ACR/App Service access requires VNet reachability
+# and private DNS. The Azure Terraform root is validated without applying.
 pool:
   name: ${{ parameters.selfHostedPool }}
   demands:
@@ -102,19 +104,35 @@ stages:
                 | python3.12 -c 'import sys; assert "moramang_http_requests_total" in sys.stdin.read()'
             displayName: Start, exercise, and tear down local stack
 
+      - job: TerraformValidation
+        displayName: Format and validate Terraform roots
+        steps:
+          - checkout: self
+          - bash: |
+              set -euo pipefail
+              terraform version
+              terraform fmt -check -recursive infra/terraform
+              for root in infra/terraform/local infra/terraform/azure; do
+                terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly
+                terraform -chdir="$root" validate
+              done
+            displayName: Validate local and Azure Terraform
+
       - job: PolicyGate
         displayName: Require checks to pass
         dependsOn:
           - CodeQuality
           - DependencyAudit
           - ComposeSmoke
+          - TerraformValidation
         condition: always()
         steps:
           - bash: |
               set -euo pipefail
               if [ "$CODE_QUALITY_RESULT" != "Succeeded" ] \
                 || [ "$DEPENDENCY_AUDIT_RESULT" != "Succeeded" ] \
-                || [ "$COMPOSE_SMOKE_RESULT" != "Succeeded" ]; then
+                || [ "$COMPOSE_SMOKE_RESULT" != "Succeeded" ] \
+                || [ "$TERRAFORM_VALIDATION_RESULT" != "Succeeded" ]; then
                 echo "Policy gate failed: all validation and audit jobs must pass."
                 exit 1
               fi
@@ -124,6 +142,7 @@ stages:
               CODE_QUALITY_RESULT: $[ dependencies.CodeQuality.result ]
               DEPENDENCY_AUDIT_RESULT: $[ dependencies.DependencyAudit.result ]
               COMPOSE_SMOKE_RESULT: $[ dependencies.ComposeSmoke.result ]
+              TERRAFORM_VALIDATION_RESULT: $[ dependencies.TerraformValidation.result ]
 
       - job: PackageImage
         displayName: Build versioned API image artifact

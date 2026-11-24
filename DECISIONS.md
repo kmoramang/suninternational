@@ -14,9 +14,16 @@ The template expects operator-configured ACR and Azure Resource Manager service 
 
 An edge/security option would codify a managed ingress, TLS, WAF policy, rate limiting, and narrowly scoped identity between the edge and the preferences API. A production design should define DNS ownership, certificate renewal, private origin access, request-size and method limits, per-customer abuse controls, and an auditable exception process. Consent traffic should use authenticated private service-to-service transport, strict egress allowlists, and no customer preference payloads in edge logs. Infrastructure should be validated with policy-as-code and staged in a non-production account before any production change. This was not selected because the brief provides neither a cloud account, edge provider, domain, threat model, nor production network boundary; inventing those inputs would make a template look deployable without being safe.
 
-## Design note: Azure infrastructure (not built)
+## Terraform deployment alternatives (templates only; not applied)
 
-An Azure option could provision an API hosting plan, Azure Database for PostgreSQL, managed identity, Key Vault references, private networking, and Azure Monitor / managed Prometheus. A deployment should favor private database access, TLS, workload identity, explicit retention and budget alerts, and a separate staging subscription. A Bicep module would expose region, SKU, retention, and network parameters while keeping secrets out of parameters/state. The stated 25 req/s baseline and 400 req/s 15-minute peak are insufficient to select a production SKU without request-cost, availability, region, and recovery objectives. It is deliberately left as a design note: no subscription, region, identity, network, or hosting constraints were provided and no cloud spend or deployment is authorized.
+The repository now includes two independent Terraform roots while retaining Compose as the default local orchestrator and Azure Pipelines as the existing release skeleton.
+
+- `infra/terraform/local` manages the six-service Docker stack, local image build, private-loopback port mappings, bind-mounted observability configuration, and persistent PostgreSQL/Prometheus/Tempo volumes. Compose is still the simpler recommended local tool because Compose waits for health checks before starting dependents; Terraform manages individual Docker resources and its `destroy` operation removes stateful volumes.
+- `infra/terraform/azure` defines a resource group, VNet with dedicated App Service/PostgreSQL/private-endpoint subnets, private DNS links, a private PostgreSQL Flexible Server/database with TLS required, and Premium ACR with a private endpoint. A user-assigned identity is scoped to the `AcrPull` role. The Linux App Service plan and container target are gated behind `enable_container_app`; when enabled, the app is reachable only through a private endpoint and VNet-linked private DNS. The API health check, HTTPS-only endpoint, TLS 1.2 minimum, container port, VNet image pull, and database/consent settings match the service contract.
+
+The Azure design deliberately uses a two-phase operator workflow: provision and review the private foundation first, create the least-privilege app database role and push an immutable image from a host on the VNet, then enable and plan the App Service. Password variables are sensitive but are still written into Terraform state; use encrypted, access-restricted remote state and a protected secret source. The app has no authentication/authorization; private networking is not a substitute for application access control. The local fake consent endpoint must not be used in Azure.
+
+The module requires non-empty `owner`, `service`, `environment`, and `cost_centre` tags for cost allocation. Azure DevOps CI validates formatting and both Terraform roots without cloud credentials, but no Terraform plan/apply or cloud provisioning is configured. The existing Azure release pipeline remains separate and requires operator-configured service connections and a VNet-connected agent that can resolve private ACR and App Service DNS. Private-link ACR, a managed database, the App Service plan, and networking can incur ongoing charges; select region/SKUs only after reviewing availability, capacity tests, backups, and the Azure Pricing Calculator. No Azure resources have been provisioned and no cloud costs have been incurred.
 
 ## Service, SLO, and telemetry choices
 
@@ -46,6 +53,8 @@ AI assistance was used to scaffold the sample service, tests, SLO tooling, deplo
 
 **No charge is incurred and nothing is deployed by this estimate.** This is an illustrative, non-quote monthly retail-price model in **USD for South Africa North**, queried from the public Azure Retail Prices API on 2026-11-23. It is intended only to satisfy early planning; reprice the exact configuration in the [Azure Pricing Calculator](https://azure.microsoft.com/pricing/calculator/) before approval.
 
+The range below predates the Terraform foundation and is **not a total-cost estimate for that root**: it does not include Premium ACR, private endpoints, private DNS, or the VNet. Reprice those additions and the chosen database/app SKUs before any deployment.
+
 | Component | Assumption | Approx. monthly cost |
 |---|---|---:|
 | API hosting | Azure App Service Linux Premium v4 P1v4, one always-on instance; scale to two only for the weekly 15-minute peak (about four extra instance-hours/month) | $156 |
@@ -60,7 +69,7 @@ The compute/storage anchors are public retail list prices: App Service P1v4 Linu
 ## Known gaps
 
 - No authentication/authorization, customer-ownership check, rate limit, production secrets, database migration framework, backup/restore, or multi-region configuration.
-- No production deployment/IaC or live Azure configuration; edge/security remains a design note, and the Azure DevOps pipeline is a release template only.
+- No live Azure configuration; Terraform roots are un-applied templates, edge/security remains a design note, and the Azure DevOps pipeline is a release template only.
 - Local traces and Prometheus data are ephemeral/short-retention, and local compose does not prove a 28-day SLO or production scale.
 - No live alert notification receiver or incident paging integration is configured; `Prometheus /alerts` displays local rules when the Compose stack is running. The fault exercise has not been run against live containers in this environment.
 - No real consent registry contract, production latency baseline, or approval to change consent behavior.
