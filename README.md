@@ -96,6 +96,12 @@ The separate `scripts/load_test.py` profile retains the assignment's 25 req/s ba
 
 See [RUNBOOK.md](RUNBOOK.md) for the failure-specific triage and mitigation and [RUNBOOK_TEMPLATE.md](RUNBOOK_TEMPLATE.md) for the reusable one-page template.
 
+### Captured fault-test results
+
+![Observed local telemetry from the consent-registry fault exercise](docs/observed-telemetry.png)
+
+This graphic summarizes the captured 30-second local smoke: 750/750 PUTs returned 503 and 27/27 GET probes returned 200 while the consent registry was delayed. Fast- and medium-burn alerts were observed during a separate sustained fault, not this short smoke. This is a summary of script output, not a raw Prometheus time-series export. The 400 req/s fault attempt exceeded this host's sustainable throughput; the full 25/400 req/s, 15-minute profile remains unverified.
+
 ## Golden-path contents
 
 - `slo/preferences.json` is the single SLO source; the generator produces alert and recording rules in `observability/prometheus/rules/slo.yml`.
